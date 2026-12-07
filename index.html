@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ふわり×つむぎ かんり</title>
+<style>
+  :root{ --ink:#2d2a33; --muted:#8a8496; --line:#e6e1f2; --accent:#7a68b8; --card:#fff; --bg:#faf9fd; --ok:#2e7d4f; --err:#b03a3a; }
+  *{ box-sizing:border-box; }
+  body{ margin:0; font-family:"Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif; background:var(--bg); color:var(--ink); }
+  main{ max-width:640px; margin:0 auto; padding:20px 16px 60px; }
+  h1{ font-size:20px; margin:6px 0 4px; }
+  .sub{ color:var(--muted); font-size:12.5px; line-height:1.7; }
+  .card{ background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px 18px; margin-top:14px; }
+  .field{ display:block; font-size:13px; color:var(--muted); margin-top:12px; }
+  .field input, .field textarea{ display:block; width:100%; margin-top:5px; border:1px solid var(--line); border-radius:10px; padding:10px 12px; font-size:14px; color:var(--ink); background:#fff; font-family:inherit; }
+  .field textarea{ min-height:110px; }
+  .btn{ border:1px solid var(--line); background:#fff; color:var(--ink); border-radius:999px; padding:12px 22px; font-size:14.5px; cursor:pointer; font-family:inherit; }
+  .btn.primary{ background:var(--accent); border-color:var(--accent); color:#fff; font-weight:700; width:100%; padding:16px; font-size:16px; margin-top:14px; }
+  .status{ font-size:13.5px; margin-top:12px; line-height:1.7; white-space:pre-wrap; }
+  .status.ok{ color:var(--ok); }
+  .status.err{ color:var(--err); }
+  .preview{ display:flex; gap:14px; align-items:flex-start; margin-top:12px; }
+  .preview img{ width:84px; height:84px; object-fit:cover; border-radius:14px; border:1px solid var(--line); background:#f3f1fa; }
+  .preview .nm{ font-size:16px; font-weight:700; }
+  .preview .ow, .preview .lk{ font-size:13px; color:var(--muted); margin-top:3px; line-height:1.6; }
+  .preview .lk{ color:var(--accent); }
+  code{ background:#f1eef9; padding:1px 6px; border-radius:6px; font-size:12.5px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>ふわり×つむぎ かんり</h1>
+  <p class="sub">申請JSONを貼って、ボタンを1回押すだけでサイトに反映されます。つむぎの作者名と完全一致したら、自動で連携します。</p>
+  <p class="status" id="loadStatus">データを読み込んでいます…</p>
+
+  <div class="card">
+    <label class="field" style="margin-top:0">GitHubトークン（ふわり×つむぎ用）
+      <input type="password" id="ghToken" autocomplete="off" placeholder="github_pat_...">
+    </label>
+    <p class="sub">トークンはこのブラウザのセッション内だけに保持されます。</p>
+  </div>
+
+  <div class="card">
+    <label class="field" style="margin-top:0">申請JSON（キャラ／作者どちらでもOK）
+      <textarea id="jsonInput" placeholder="ここに申請JSONを貼り付け"></textarea>
+    </label>
+    <label class="field">アイコン画像（JSONに含まれていない時だけ）
+      <input type="file" id="iconFile" accept="image/webp,image/jpeg,image/png">
+    </label>
+    <div class="preview" id="preview" hidden>
+      <img id="pvImg" alt="">
+      <div>
+        <div class="nm" id="pvName"></div>
+        <div class="ow" id="pvOwner"></div>
+        <div class="lk" id="pvLink"></div>
+      </div>
+    </div>
+    <p class="status" id="stageStatus"></p>
+    <button class="btn primary" id="applyBtn">サイトに反映する</button>
+    <p class="status" id="applyStatus"></p>
+  </div>
+
+  <p class="sub">細かい編集は今までの<a href="https://oshimai-darake.github.io/fuwari-tsumugi/studio.html">管理スタジオ</a>でできます。</p>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const SITE = 'https://oshimai-darake.github.io/fuwari-tsumugi/';
+const REPO = 'oshimai-darake/fuwari-tsumugi';
+const FILES = { chars: 'data/characters.json', profs: 'data/profiles.json', links: 'data/author-links.json' };
+/* ===== validation（管理スタジオと同じ規則） ===== */
+const genders = ['男性', '女性', 'その他', '無性', '不明', '非公開'];
+const permissions = { allowed: '許可', disallowed: '不許可', undecided: '未定' };
+const requiredFields = { character_name: 160, owner_name: 160, gender: 160, prompt_with_outfit: 25000, prompt_without_outfit: 25000, pixai_hidden_prompt: 20 };
+function validateImageValues(values = [], label, normalize){
+  if(!Array.isArray(values)) throw Error(label + 'は配列で指定してください。');
+  return values.map(value => {
+    if(typeof value !== 'string' || !value.trim() || /[\r\n]/.test(value)) throw Error(label + 'は1項目ずつ入力してください。');
+    return normalize(value.trim());
+  });
+}
+function validateExtraBlocks(blocks = []){
+  if(!Array.isArray(blocks)) throw Error('追記ブロックは配列で指定してください。');
+  return blocks.map((block, index) => {
+    const title = typeof block?.title === 'string' ? block.title.trim() : '';
+    const text = typeof block?.text === 'string' ? block.text : '';
+    if(!title || title.length > 160 || !text.trim()) throw Error('追記ブロック ' + (index + 1) + ' に見出し（160文字以内）と本文を入力してください。');
+    return { title, text };
+  });
+}
+function validateCharacter(value){
+  if(!value || typeof value !== 'object' || Array.isArray(value)) throw Error('キャラクターのJSONを入力してください。');
+  const result = {};
+  for(const [key, limit] of Object.entries(requiredFields)){
+    const text = typeof value[key] === 'string' ? value[key].trim() : '';
+    if(!text || text.length > limit) throw Error(key + ' は1〜' + limit + '文字で入力してください。');
+    result[key] = text;
+  }
+  if(!genders.includes(result.gender)) throw Error('gender は「' + genders.join('・') + '」から選んでください。');
+  if(!Object.hasOwn(permissions, result.pixai_hidden_prompt)) throw Error('pixai_hidden_prompt は allowed / disallowed / undecided から選んでください。');
+  const settings = value.character_settings ?? '';
+  if(typeof settings !== 'string' || settings.length > 16000) throw Error('キャラクター設定は16000文字以内のテキストにしてください。');
+  const extras = validateExtraBlocks(value.extra_blocks);
+  const colors = validateImageValues(value.image_colors, 'イメージカラー', color => {
+    if(!/^#?[0-9a-f]{6}$/i.test(color)) throw Error('イメージカラーは #AABBCC のような6桁のカラーコードで入力してください。');
+    return '#' + color.replace(/^#/, '').toUpperCase();
+  });
+  const songs = validateImageValues(value.image_songs, 'イメージソング', song => song);
+  return { ...result, character_settings: settings,
+    ...(extras.length ? { extra_blocks: extras } : {}),
+    ...(colors.length ? { image_colors: colors } : {}),
+    ...(songs.length ? { image_songs: songs } : {}) };
+}
+const activities = ['AIイラスト','手書きイラスト','一次創作','なりきり','動画制作','作詞','構図プロンプト','衣装プロンプト','プロット制作','プロットトーク'];
+function normalizeProfile(input){
+  if(!input || typeof input !== 'object' || Array.isArray(input)) throw Error('申請JSONの形式を確認してください。');
+  const read = (key, max) => {
+    const value = input[key] ?? '';
+    if(typeof value !== 'string' || value.trim().length > max) throw Error(key + ' の入力形式または文字数を確認してください。');
+    return value.trim();
+  };
+  const name = read('name', 80);
+  if(!name) throw Error('表示名を入力してください。');
+  const birthday = read('birthday', 5);
+  if(birthday){
+    const match = /^(\d{2})-(\d{2})$/.exec(birthday);
+    const date = match && new Date(Date.UTC(2000, Number(match[1]) - 1, Number(match[2])));
+    if(!date || date.getUTCMonth() + 1 !== Number(match[1]) || date.getUTCDate() !== Number(match[2])) throw Error('誕生日を確認してください。');
+  }
+  const labels = input.activities ?? [];
+  if(!Array.isArray(labels) || labels.some(label => !activities.includes(label))) throw Error('活動の入力形式を確認してください。');
+  const other = [...new Set(read('other', 500).split(/[,，]/).map(v => v.trim()).filter(Boolean))].join(', ');
+  const links = key => {
+    const values = input[key] ?? [];
+    if(!Array.isArray(values) || values.length > 20) throw Error('URLは各欄20件までです。');
+    return [...new Set(values.map(value => {
+      if(typeof value !== 'string' || value.length > 2048) throw Error('URLを確認してください。');
+      let url;
+      try { url = new URL(value.trim()); } catch { throw Error('有効なURLを入力してください。'); }
+      if(!['https:', 'http:'].includes(url.protocol) || url.username || url.password) throw Error('http または https のURLを入力してください。');
+      return url.href;
+    }))];
+  };
+  return { name, birthday, activities: [...new Set(labels)], other, zeta: read('zeta', 1000), intro: read('intro', 180), met: read('met', 1000), fuwari: read('fuwari', 80), models: links('models'), loras: links('loras') };
+}
+/* ===== データ読み込み ===== */
+let CHARS = [], PROFS = [], LINKS = [];
+async function fetchText(path){
+  const r = await fetch(SITE + path + '?ts=' + Date.now(), { cache: 'no-store' });
+  if(!r.ok) throw Error(path + ' を読み込めませんでした。');
+  return r.text();
+}
+async function loadAll(){
+  const [ct, pt, lt] = await Promise.all([fetchText(FILES.chars), fetchText(FILES.profs), fetchText(FILES.links)]);
+  CHARS = JSON.parse(ct); PROFS = JSON.parse(pt); LINKS = JSON.parse(lt);
+  $('loadStatus').textContent = '現在の登録：キャラ ' + CHARS.length + ' 件／作者 ' + PROFS.length + ' 件';
+  $('loadStatus').className = 'status ok';
+}
+loadAll().catch(e => { $('loadStatus').textContent = e.message; $('loadStatus').className = 'status err'; });
+/* ===== 自動連携（作者名の完全一致） ===== */
+function matchProfiles(owner){
+  const o = String(owner || '').trim();
+  if(!o) return [];
+  return PROFS.filter(p => p.fuwari === o || p.name === o);
+}
+function autoLink(link){
+  const hits = matchProfiles(link.owner_name);
+  if(hits.length === 1){ link.status = 'confirmed'; link.profile_id = hits[0].id; link.candidate_profile_ids = []; }
+  else if(hits.length > 1){ link.status = 'review'; link.profile_id = null; link.candidate_profile_ids = hits.map(p => p.id); }
+  return link;
+}
+/* ===== 取り込み（貼るだけ） ===== */
+let staged = null; // { kind:'char'|'prof', data, icon:{ext,b64}|null }
+function iconFromDataUrl(d){
+  const m = /^data:image\/(webp|jpeg|png);base64,([A-Za-z0-9+/]+={0,2})$/.exec(typeof d === 'string' ? d : '');
+  if(!m) return null;
+  return { ext: m[1] === 'jpeg' ? 'jpg' : m[1], b64: m[2] };
+}
+function parsePasted(text){
+  const raw = String(text || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+  return JSON.parse(raw);
+}
+function restage(){
+  const st = $('stageStatus');
+  staged = null;
+  $('preview').hidden = true;
+  const text = $('jsonInput').value.trim();
+  if(!text){ st.textContent = ''; return; }
+  try {
+    const parsed = parsePasted(text);
+    if(parsed && typeof parsed.character_name === 'string'){
+      const v = validateCharacter(parsed);
+      let icon = null;
+      if(typeof parsed.icon === 'string' && parsed.icon){
+        icon = iconFromDataUrl(parsed.icon);
+        if(!icon) throw Error('アイコンの形式が対応していません（webp / jpeg / png のみ）。');
+      }
+      if(fileIcon) icon = fileIcon;
+      staged = { kind: 'char', data: v, icon };
+      $('pvName').textContent = v.character_name;
+      $('pvOwner').textContent = '作者：' + v.owner_name;
+      const hits = matchProfiles(v.owner_name);
+      $('pvLink').textContent = hits.length === 1 ? 'つむぎの「' + hits[0].name + '」と完全一致 → 自動で連携します' : hits.length > 1 ? '一致する作者が複数います → 候補として登録します' : '一致する作者がいません → 連携なしで登録します';
+      if(icon){ $('pvImg').src = 'data:image/' + (icon.ext === 'jpg' ? 'jpeg' : icon.ext) + ';base64,' + icon.b64; }
+      else { $('pvImg').removeAttribute('src'); }
+      $('preview').hidden = false;
+      st.textContent = 'キャラとして読み取りました。問題なければ「サイトに反映する」を押してください。';
+      st.className = 'status ok';
+    } else {
+      const v = normalizeProfile(parsed);
+      staged = { kind: 'prof', data: v, icon: null };
+      $('pvName').textContent = v.name;
+      $('pvOwner').textContent = '作者プロフィール';
+      const targets = CHARS.filter(c => (c.owner_name || '').trim() === (v.fuwari || v.name)).length;
+      $('pvLink').textContent = targets ? 'この作者名のキャラが ' + targets + ' 件あります → 反映時に自動で連携します' : '';
+      $('pvImg').removeAttribute('src');
+      $('preview').hidden = false;
+      st.textContent = '作者プロフィールとして読み取りました。問題なければ「サイトに反映する」を押してください。';
+      st.className = 'status ok';
+    }
+  } catch(e){
+    st.textContent = e instanceof SyntaxError ? 'JSONとして読み取れませんでした。申請JSONをそのまま貼ってください。' : e.message;
+    st.className = 'status err';
+  }
+}
+let fileIcon = null;
+$('iconFile').addEventListener('change', () => {
+  const f = $('iconFile').files[0];
+  if(!f){ fileIcon = null; restage(); return; }
+  if(f.size > 700 * 1024){ $('stageStatus').textContent = 'アイコンが大きすぎます（700KBまで）。'; $('stageStatus').className = 'status err'; return; }
+  const reader = new FileReader();
+  reader.onload = () => { fileIcon = iconFromDataUrl(reader.result); restage(); };
+  reader.readAsDataURL(f);
+});
+$('jsonInput').addEventListener('input', restage);
+/* ===== GitHub保存 ===== */
+const savedToken = sessionStorage.getItem('kanri-gh-token');
+if(savedToken) $('ghToken').value = savedToken;
+$('ghToken').addEventListener('input', () => sessionStorage.setItem('kanri-gh-token', $('ghToken').value.trim()));
+function b64Text(text){
+  const bytes = new TextEncoder().encode(text);
+  let bin = '';
+  const CHUNK = 0x8000;
+  for(let i = 0; i < bytes.length; i += CHUNK) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
+  return btoa(bin);
+}
+async function ghApi(path, opts = {}){
+  const token = $('ghToken').value.trim();
+  return fetch('https://api.github.com/repos/' + REPO + '/contents/' + path, {
+    ...opts,
+    headers: { 'Authorization': 'Bearer ' + token, 'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', ...(opts.headers || {}) },
+  });
+}
+async function ghGetSha(path){
+  const r = await ghApi(path + '?ref=main');
+  if(r.status === 404) return null;
+  if(!r.ok) throw Error('GitHubから ' + path + ' の情報を取得できませんでした（' + r.status + '）。トークンの権限を確認してください。');
+  return (await r.json()).sha;
+}
+async function ghPut(path, contentB64, message){
+  const sha = await ghGetSha(path);
+  const body = { message, content: contentB64, branch: 'main' };
+  if(sha) body.sha = sha;
+  const r = await ghApi(path, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  if(!r.ok) throw Error('GitHubへの保存に失敗しました（' + path + ' / ' + r.status + '）。トークンの権限を確認してください。');
+}
+function buildData(){
+  const ids = new Set();
+  const chars = CHARS.map(c => {
+    const v = validateCharacter(c);
+    if(!c.id || ids.has(c.id)) throw Error('登録IDが重複しているか、形式が異なります。');
+    ids.add(c.id);
+    if(!Number.isFinite(Date.parse(c.created_at))) throw Error('登録日時の形式が異なります：' + c.character_name);
+    return { ...v, id: c.id, created_at: new Date(c.created_at).toISOString(), icon_path: c.icon_path || '' };
+  });
+  const profs = PROFS.map(p => ({ ...normalizeProfile(p), id: p.id }));
+  const pids = new Set(profs.map(p => p.id));
+  for(const l of LINKS){ if(l.profile_id && !pids.has(l.profile_id)) throw Error('連携先のプロフィールが存在しません：' + (l.character_name || l.character_id)); }
+  return { charsText: JSON.stringify(chars, null, 2), profsText: JSON.stringify(profs, null, 2), linksText: JSON.stringify(LINKS, null, 2) };
+}
+$('applyBtn').onclick = async () => {
+  const st = $('applyStatus');
+  try {
+    if(!staged) throw Error('先に申請JSONを貼ってください。');
+    if(!$('ghToken').value.trim()) throw Error('GitHubトークンを入力してください。');
+    st.textContent = '最新のデータを読み直しています…'; st.className = 'status';
+    await loadAll();
+    let iconToPut = null;
+    let doneName = '';
+    if(staged.kind === 'char'){
+      const v = staged.data;
+      const dup = CHARS.find(c => c.character_name === v.character_name && c.owner_name === v.owner_name);
+      if(dup && !confirm('同じキャラ名・作者名のキャラが既に登録されています。新規として追加しますか？')){ st.textContent = 'キャンセルしました。'; return; }
+      const id = crypto.randomUUID();
+      let iconPath = '';
+      if(staged.icon){ iconPath = 'icons/' + id + '.' + staged.icon.ext; iconToPut = { path: iconPath, b64: staged.icon.b64 }; }
+      CHARS.push({ ...v, id, created_at: new Date().toISOString(), icon_path: iconPath });
+      const link = autoLink({ character_id: id, character_name: v.character_name, owner_name: v.owner_name, status: 'unlinked', profile_id: null, candidate_profile_ids: [] });
+      LINKS.push(link);
+      doneName = v.character_name + (link.status === 'confirmed' ? '（作者と自動連携しました）' : '');
+    } else {
+      const v = staged.data;
+      const id = crypto.randomUUID();
+      PROFS.push({ ...v, id });
+      let linked = 0;
+      for(const l of LINKS){
+        if(l.status === 'unlinked' && matchProfiles(l.owner_name).some(p => p.id === id)){ l.status = 'confirmed'; l.profile_id = id; l.candidate_profile_ids = []; linked++; }
+      }
+      doneName = v.name + (linked ? '（キャラ ' + linked + ' 件と自動連携しました）' : '');
+    }
+    // 未連携のまま残っているキャラも、完全一致があればついでに連携
+    for(const l of LINKS){ if(l.status === 'unlinked') autoLink(l); }
+    st.textContent = '検証しています…';
+    const data = buildData();
+    if(iconToPut){ st.textContent = 'アイコンを保存しています…'; await ghPut(iconToPut.path, iconToPut.b64, 'かんりページからアイコンを保存'); }
+    for(const [path, text] of [['data/characters.json', data.charsText], ['data/profiles.json', data.profsText], ['data/author-links.json', data.linksText]]){
+      st.textContent = path + ' を保存しています…';
+      await ghPut(path, b64Text(text), 'かんりページから保存');
+    }
+    $('jsonInput').value = ''; $('iconFile').value = ''; fileIcon = null; staged = null;
+    $('preview').hidden = true; $('stageStatus').textContent = '';
+    await loadAll();
+    st.textContent = '反映しました：' + doneName + '。数分でサイトに出ます。';
+    st.className = 'status ok';
+  } catch(e){ st.textContent = e.message; st.className = 'status err'; }
+};
+</script>
+</body>
+</html>
