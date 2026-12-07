@@ -177,11 +177,27 @@ function iconFromDataUrl(d){
   if(!m) return null;
   return { ext: m[1] === 'jpeg' ? 'jpg' : m[1], b64: m[2] };
 }
+async function compressIcon(dataUrl){
+  const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = dataUrl; });
+  const S = 256;
+  const side = Math.min(img.naturalWidth, img.naturalHeight);
+  const sx = Math.floor((img.naturalWidth - side) / 2), sy = Math.floor((img.naturalHeight - side) / 2);
+  const cv = document.createElement('canvas'); cv.width = S; cv.height = S;
+  const cx = cv.getContext('2d');
+  cx.fillStyle = '#ffffff'; cx.fillRect(0, 0, S, S);
+  cx.drawImage(img, sx, sy, side, side, 0, 0, S, S);
+  const out = iconFromDataUrl(cv.toDataURL('image/jpeg', 0.85));
+  if(!out) throw Error('アイコンを変換できませんでした。');
+  return out;
+}
+function iconKB(icon){ return Math.round(icon.b64.length * 3 / 4 / 1024); }
 function parsePasted(text){
   const raw = String(text || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
   return JSON.parse(raw);
 }
-function restage(){
+let stageSeq = 0;
+async function restage(){
+  const seq = ++stageSeq;
   const st = $('stageStatus');
   staged = null;
   $('preview').hidden = true;
@@ -192,20 +208,22 @@ function restage(){
     if(parsed && typeof parsed.character_name === 'string'){
       const v = validateCharacter(parsed);
       let icon = null;
-      if(typeof parsed.icon === 'string' && parsed.icon){
-        icon = iconFromDataUrl(parsed.icon);
-        if(!icon) throw Error('アイコンの形式が対応していません（webp / jpeg / png のみ）。');
+      const rawIcon = fileIconDataUrl || (typeof parsed.icon === 'string' && parsed.icon ? parsed.icon : null);
+      if(rawIcon){
+        if(!iconFromDataUrl(rawIcon)) throw Error('アイコンの形式が対応していません（webp / jpeg / png のみ）。');
+        st.textContent = 'アイコンを圧縮しています…'; st.className = 'status';
+        icon = await compressIcon(rawIcon);
+        if(seq !== stageSeq) return;
       }
-      if(fileIcon) icon = fileIcon;
       staged = { kind: 'char', data: v, icon };
       $('pvName').textContent = v.character_name;
       $('pvOwner').textContent = '作者：' + v.owner_name;
       const hits = matchProfiles(v.owner_name);
       $('pvLink').textContent = hits.length === 1 ? 'つむぎの「' + hits[0].name + '」と完全一致 → 自動で連携します' : hits.length > 1 ? '一致する作者が複数います → 候補として登録します' : '一致する作者がいません → 連携なしで登録します';
-      if(icon){ $('pvImg').src = 'data:image/' + (icon.ext === 'jpg' ? 'jpeg' : icon.ext) + ';base64,' + icon.b64; }
+      if(icon){ $('pvImg').src = 'data:image/jpeg;base64,' + icon.b64; }
       else { $('pvImg').removeAttribute('src'); }
       $('preview').hidden = false;
-      st.textContent = 'キャラとして読み取りました。問題なければ「サイトに反映する」を押してください。';
+      st.textContent = 'キャラとして読み取りました' + (icon ? '（アイコンは256×256・約' + iconKB(icon) + 'KBに圧縮済み）' : '（アイコンなし）') + '。問題なければ「サイトに反映する」を押してください。';
       st.className = 'status ok';
     } else {
       const v = normalizeProfile(parsed);
@@ -224,13 +242,12 @@ function restage(){
     st.className = 'status err';
   }
 }
-let fileIcon = null;
+let fileIconDataUrl = null;
 $('iconFile').addEventListener('change', () => {
   const f = $('iconFile').files[0];
-  if(!f){ fileIcon = null; restage(); return; }
-  if(f.size > 700 * 1024){ $('stageStatus').textContent = 'アイコンが大きすぎます（700KBまで）。'; $('stageStatus').className = 'status err'; return; }
+  if(!f){ fileIconDataUrl = null; restage(); return; }
   const reader = new FileReader();
-  reader.onload = () => { fileIcon = iconFromDataUrl(reader.result); restage(); };
+  reader.onload = () => { fileIconDataUrl = reader.result; restage(); };
   reader.readAsDataURL(f);
 });
 $('jsonInput').addEventListener('input', restage);
@@ -318,7 +335,7 @@ $('applyBtn').onclick = async () => {
       st.textContent = path + ' を保存しています…';
       await ghPut(path, b64Text(text), 'かんりページから保存');
     }
-    $('jsonInput').value = ''; $('iconFile').value = ''; fileIcon = null; staged = null;
+    $('jsonInput').value = ''; $('iconFile').value = ''; fileIconDataUrl = null; staged = null;
     $('preview').hidden = true; $('stageStatus').textContent = '';
     await loadAll();
     st.textContent = '反映しました：' + doneName + '。数分でサイトに出ます。';
