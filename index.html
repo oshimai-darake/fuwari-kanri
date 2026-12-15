@@ -38,7 +38,7 @@
     <label class="field" style="margin-top:0">GitHubトークン（ふわり×つむぎ用）
       <input type="password" id="ghToken" autocomplete="off" placeholder="github_pat_...">
     </label>
-    <p class="sub">トークンはこのブラウザのセッション内だけに保持されます。</p>
+    <p class="sub" id="tokenState"></p>
   </div>
 
   <div class="card">
@@ -252,9 +252,28 @@ $('iconFile').addEventListener('change', () => {
 });
 $('jsonInput').addEventListener('input', restage);
 /* ===== GitHub保存 ===== */
-const savedToken = sessionStorage.getItem('kanri-gh-token');
-if(savedToken) $('ghToken').value = savedToken;
-$('ghToken').addEventListener('input', () => sessionStorage.setItem('kanri-gh-token', $('ghToken').value.trim()));
+const TOKEN_KEY = 'fuwari-gh-token';
+function tokenStore(){ try { return window.localStorage; } catch(e) { return null; } }
+function savedTokenValue(){
+  const store = tokenStore();
+  let v = store ? store.getItem(TOKEN_KEY) : null;
+  if(!v){ try { v = sessionStorage.getItem('kanri-gh-token'); } catch(e) {} }
+  if(v && store) store.setItem(TOKEN_KEY, v);
+  return v || '';
+}
+function showTokenState(){
+  const el = $('tokenState');
+  if(el) el.textContent = $('ghToken').value.trim() ? 'このブラウザに保存済みです。次回から自動で入力されます（かんり／スタジオ共通）。消したい時は欄を空にしてください。' : '一度貼るとこのブラウザに保存され、次回から自動で入力されます（かんり／スタジオ共通）。';
+}
+const initialToken = savedTokenValue();
+if(initialToken) $('ghToken').value = initialToken;
+showTokenState();
+$('ghToken').addEventListener('input', () => {
+  const v = $('ghToken').value.trim();
+  const store = tokenStore();
+  if(store){ if(v) store.setItem(TOKEN_KEY, v); else store.removeItem(TOKEN_KEY); }
+  showTokenState();
+});
 function b64Text(text){
   const bytes = new TextEncoder().encode(text);
   let bin = '';
