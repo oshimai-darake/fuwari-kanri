@@ -65,6 +65,10 @@
     <h2 style="font-size:17px;margin:0">Spoon（参加者のサイト置き場）</h2>
     <p class="sub">サイトを登録・修正・削除できます。新しいジャンル名を書くと、そのジャンルが増えて次から選べるようになります。作者の色はフェルト素材を加工して自動で振り分けます（おしまいだらけ！はピンク固定）。</p>
     <p class="status" id="spoonLoadStatus">Spoonのデータを読み込んでいます…</p>
+    <label class="field">Spoon申請JSONを貼ると自動で入力されます
+      <textarea id="spApplyJson" placeholder="申請JSONをここに貼り付け" style="min-height:70px"></textarea>
+    </label>
+    <p class="status" id="spApplyStatus"></p>
     <label class="field">作者
       <select id="spAuthor" style="display:block;width:100%;margin-top:5px;border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:14px;background:#fff;font-family:inherit"></select>
     </label>
@@ -594,6 +598,40 @@ $('spSaveBtn').onclick = async () => {
 };
 spoonRenderIconPicker();
 spoonLoad();
+$('spApplyJson').addEventListener('input', () => {
+  const st = $('spApplyStatus');
+  const text = $('spApplyJson').value.trim();
+  if(!text){ st.textContent = ''; return; }
+  let d;
+  try { d = JSON.parse(text); } catch(e){ st.textContent = 'JSONとして読み取れませんでした。申請JSONをそのまま貼ってください。'; st.className = 'status err'; return; }
+  if(!d || d.kind !== 'spoon_site'){ st.textContent = 'Spoonの申請JSONではないようです（kind: spoon_site）。'; st.className = 'status err'; return; }
+  spoonResetForm();
+  $('spName').value = d.site_name || '';
+  $('spUrl').value = d.url || '';
+  $('spDesc').value = d.desc || '';
+  if(d.icon && SPOON_ICONS[d.icon]){ spoonIcon = d.icon; spoonRenderIconPicker(); }
+  if(SPOON && SPOON.genres.some(g => g.name === d.genre)){
+    $('spGenre').value = d.genre; $('spNewGenreWrap').hidden = true;
+  } else if(d.genre){
+    $('spGenre').value = '__new__'; $('spNewGenreWrap').hidden = false;
+    $('spNewGenre').value = d.genre;
+    if(d.genre_icon && SPOON_ICONS[d.genre_icon]) $('spNewGenreIcon').value = d.genre_icon;
+  }
+  spoonRenderAuthors();
+  const authorName = String(d.author_name || '').trim();
+  const prof = PROFS.find(p => p.name === authorName || p.fuwari === authorName);
+  const sel = $('spAuthor');
+  if(prof && [...sel.options].some(o => o.value === prof.id)) sel.value = prof.id;
+  else if([...sel.options].some(o => o.value === 'name:' + authorName)) sel.value = 'name:' + authorName;
+  else {
+    st.textContent = '入力しました。ただし作者「' + authorName + '」が選択肢に見つからないので、作者だけ手で選んでください。';
+    st.className = 'status err';
+    return;
+  }
+  st.textContent = '申請JSONを入力しました。内容を確認して「Spoonに登録する」を押してください。';
+  st.className = 'status ok';
+});
+
 </script>
 </body>
 </html>
